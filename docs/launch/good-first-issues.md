@@ -7,9 +7,11 @@ Qwen Code has `PreToolUse` hooks shaped like Claude Code's (`~/.qwen/settings.js
 `web_fetch`). Follow "Add your agent" in CONTRIBUTING.md and test it live with a Qwen account.
 
 ## 2. Test GitHub Copilot CLI live
-Copilot CLI has `preToolUse` hooks (`~/.copilot/hooks/*.json`); its web search arrives as `web_fetch`. Needs a
-Copilot plan that includes the CLI to test live. User-level matchers do not run in 1.0.35, so the adapter must
-filter non-web tools itself. Note: a crashing Copilot hook blocks the call, so the adapter must always exit 0.
+Copilot CLI has `preToolUse` hooks (`~/.copilot/hooks/*.json`); its own web search should arrive as
+`github-mcp-server-web_search`, a page or search URL as `web_fetch`. Needs a Copilot plan that includes the CLI to
+test live: does a guessed search get stopped, and do hooks see a web search the model's provider runs itself?
+Matchers are ignored before 1.0.36, so the adapter filters tools itself too. Note: a crashing Copilot hook blocks the
+call, so the adapter must always exit 0.
 
 ## 3. Add Factory Droid
 Droid's hooks are Claude-shaped (`~/.factory/settings.json`, tools `WebSearch` and `FetchUrl`). Its `PreToolUse`

@@ -1,6 +1,6 @@
 """GitHub Copilot CLI: the same checks behind Copilot's preToolUse / postToolUse hooks
 (~/.copilot/hooks/customs.json)."""
-import io, json, os, shutil, subprocess, sys, tempfile, unittest
+import io, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,10 +27,9 @@ class CopilotHook(unittest.TestCase):
     def post(self, tool, text, sid="cp1", args=None):
         return self.hook("postToolUse", dict(sessionId=sid, toolName=tool, toolArgs=args or {"query": "prices"},
                                              toolResult={"textResultForLlm": text}))
-    def assertDecision(self, out, decision, context=False):
+    def assertDecision(self, out, decision):
         self.assertEqual(out["permissionDecision"], decision)
         self.assertNotIn("hookSpecificOutput", out)
-        if context: self.assertIn("customs", out["additionalContext"])
 
     def test_block_warn_and_rewrite(self):
         out = self.pre("web_fetch", json.dumps({"url": FETCH}))  # toolArgs is a JSON string
@@ -38,7 +37,8 @@ class CopilotHook(unittest.TestCase):
         self.assertIn("customs stopped this search", out["permissionDecisionReason"])
         for mode in ("warn", "rewrite"):
             out = self.search("best laptop under $800", mode=mode)
-            self.assertDecision(out, "allow", context=True)
+            self.assertNotIn("permissionDecision", out)  # "allow" would skip Copilot's own question to the user
+            self.assertIn("customs", out["additionalContext"])
         self.assertEqual(out["modifiedArgs"]["query"], "best laptop")
         self.hook("userPromptSubmitted", {"sessionId": "cp1", "prompt": "I was offered €85,000 in Berlin. Fair?"})
         self.assertIsNone(self.search("senior engineer salary Berlin €85,000"))
@@ -59,6 +59,23 @@ class CopilotHook(unittest.TestCase):
                 self.assertDecision(self.search("used bike $520", sid="cp-nonweb-%d" % i), "deny")
                 self.assertIsNone(self.pre(tool, {"query": "best laptop under $800"}, "cp-ignored-%d" % i))
         self.assertDecision(self.search("best laptop under $800", tool="mcp__exa__web_search_exa"), "deny")
+    def test_web_tools_are_told_from_other_tools_by_name(self):
+        web = ("web_search", "web_fetch", "github-mcp-server-web_search", "exa-web_search_exa", "tavily-tavily_search",
+               "brave-search-brave_web_search", "perplexity-perplexity_ask", "kagi-kagi_search_fetch", "google-search-search",
+               "mcp__exa__web_search_exa", "serpapi-search")
+        other = ("bash", "view", "github-mcp-server-search_code", "google-drive-search_files", "mcp__google-drive__search_files",
+                 "google-maps-search_places", "filesystem-search_files", "example-search", "slack-search_messages")
+        matcher = re.compile("^(?:%s)$" % customs.COPILOT_MATCHER)  # how Copilot compiles it
+        for tool in web:
+            with self.subTest(tool=tool):
+                self.assertTrue(customs._copilot_tool(tool))
+                self.assertTrue(matcher.match(tool))  # or the hook would never start for it
+        for tool in other:
+            with self.subTest(tool=tool):
+                self.assertIsNone(customs._copilot_tool(tool))
+        for tool in ("bash", "view", "edit", "grep", "github-mcp-server-search_code"):
+            self.assertIsNone(matcher.match(tool))  # no Python start for everyday tools
+        self.assertDecision(self.search("best laptop under $800", tool="github-mcp-server-web_search"), "deny")
     def test_error_log_names_the_explicit_event_and_camel_case_tool(self):
         home = tempfile.mkdtemp()
         payload = {"sessionId": "cp1", "toolName": "web_search", "toolArgs": {"query": "best laptop under $800"}}
@@ -81,7 +98,7 @@ class CopilotHook(unittest.TestCase):
         self.assertEqual(set(hooks), EVENTS)
         key = "powershell" if os.name == "nt" else "bash"
         for event, entries in hooks.items():
-            self.assertNotIn("matcher", entries[0])
+            self.assertEqual(entries[0].get("matcher"), customs.COPILOT_MATCHER if "ToolUse" in event else None)
             if event in ("preToolUse", "postToolUse"):
                 self.assertIn("timeoutSec", entries[0])
                 self.assertIn("'hook','copilot','%s'" % event, entries[0][key])

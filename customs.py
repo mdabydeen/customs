@@ -2340,9 +2340,15 @@ GROK_HANDLERS = {
 # ---- GitHub Copilot CLI: camelCase events in ~/.copilot/hooks/*.json, web tools web_search /
 # web_fetch and MCP runtime names. A PascalCase (VS Code compatible) hook sends Claude's names.
 COPILOT_TOOLS = {"web_search": "WebSearch", "web_fetch": "WebFetch", "WebSearch": "WebSearch", "WebFetch": "WebFetch"}
-# MCP names are "mcp__<provider>__<tool>": only a web provider or tool token counts, since a
-# filesystem MCP can have "search" in a tool name too, and its results are not pages anyone read.
-COPILOT_WEB_MCP = re.compile(r"(?:^|__)(?:web[_-](?:search|research|fetch)|perplexity|tavily|exa|brave|serp|kagi|google|bing)(?=$|[_-])", re.I)
+# MCP names are "<server>-<tool>": Copilot's own web search is github-mcp-server-web_search. Only a web
+# provider or a web tool counts, since a filesystem or Google Drive MCP can have "search" in a tool name
+# too, and its results are not pages anyone read.
+COPILOT_WEB_MCP = re.compile(r"(?:^|__|-)(?:web[_-](?:search|research|fetch)|perplexity|tavily|exa|brave|serp(?:api)?|kagi|bing|"
+                             r"google[_-](?:web[_-])?search)(?=$|[_-])", re.I)
+# What Copilot starts the hook for (it must match the whole name). Wider than the check above, which decides:
+# preToolUse matchers work from Copilot 1.0.36, postToolUse ones from 1.0.63, and older versions ignore them.
+COPILOT_MATCHER = (r".*([Ww]eb[_-]?([Ss]earch|[Rr]esearch|[Ff]etch)|[Pp]erplexity|[Tt]avily|[Ee]xa|[Bb]rave|[Ss]erp|[Kk]agi|"
+                   r"[Bb]ing|[Gg]oogle[_-]).*")
 
 def _copilot_tool(tool):
     """The name customs checks a Copilot tool by, or None for a tool it leaves alone."""
@@ -2360,17 +2366,19 @@ def handle_copilot_pretooluse(inp, cfg):
     raw = inp.get("toolName") or inp.get("tool_name") or ""
     name = _copilot_tool(raw)
     if not name: return None
-    out = handle_pretooluse(dict(_copilot_event(inp), tool_name=name, tool_label=raw), cfg, agent="Copilot")
+    label = "web search" if raw in ("web_search", "WebSearch", "github-mcp-server-web_search") else raw
+    out = handle_pretooluse(dict(_copilot_event(inp), tool_name=name, tool_label=label), cfg, agent="Copilot")
     if not out: return None
     h = out.get("hookSpecificOutput") or {}
+    # No decision unless it's a deny: "allow" would skip Copilot's own question to the user (since 1.0.18).
     if h.get("permissionDecision") == "deny":
         # Copilot shows the reason to the model: the full instruction, in two sentences.
         return {"permissionDecision": "deny", "permissionDecisionReason": short_instruction(
             h.get("additionalContext") or h.get("permissionDecisionReason") or "")}
     if "updatedInput" in h:
-        return {"permissionDecision": "allow", "modifiedArgs": h["updatedInput"], "additionalContext": h.get("additionalContext", "")}
+        return {"modifiedArgs": h["updatedInput"], "additionalContext": h.get("additionalContext", "")}
     if h.get("additionalContext"):
-        return {"permissionDecision": "allow", "additionalContext": h["additionalContext"]}
+        return {"additionalContext": h["additionalContext"]}
     return None
 
 def handle_copilot_posttooluse(inp, cfg):
@@ -3843,9 +3851,11 @@ def copilot_hook_line(script, event):
     return shell_hook_line(script, agent="copilot", event=event) + "; exit 0"
 
 def copilot_hooks(script=None):
-    """Copilot runs a hook as a shell line: PowerShell on Windows, bash elsewhere. Timeouts are seconds. Copilot 1.0.35 ignores matchers on user-level hooks, so both tool handlers filter."""
+    """Copilot runs a hook as a shell line: PowerShell on Windows, bash elsewhere. Timeouts are seconds.
+    The matcher keeps the hook from starting for every tool; the tool handlers filter too, for older versions."""
     def one(event, timeout):
-        return {"type": "command", "timeoutSec": timeout, "powershell" if os.name == "nt" else "bash": copilot_hook_line(script, event)}
+        hook = {"type": "command", "timeoutSec": timeout, "powershell" if os.name == "nt" else "bash": copilot_hook_line(script, event)}
+        return dict(hook, matcher=COPILOT_MATCHER) if event in ("preToolUse", "postToolUse") else hook
     return {"preToolUse": [one("preToolUse", 10)], "userPromptSubmitted": [one("userPromptSubmitted", 10)],
             "postToolUse": [one("postToolUse", 10)], "sessionEnd": [one("sessionEnd", 5)]}
 
